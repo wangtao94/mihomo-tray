@@ -90,6 +90,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         Err(env::VarError::NotUnicode(_)) => return Err("MIHOMO_SECRET 必须使用 UTF-8".into()),
     };
     let config = Config::load(path, secret)?;
+    let managed_by_systemd = env::var_os("INVOCATION_ID").is_some_and(|id| !id.is_empty());
     let worker = Worker {
         client: Client::new(&config.controller, &config.secret),
         service: Service {
@@ -97,7 +98,8 @@ fn run() -> Result<(), Box<dyn Error>> {
             name: config.service_name.clone(),
         },
         dashboard_url: config.dashboard_url,
-        autostart_path: config_home.join("autostart/mihomo-tray.desktop"),
+        autostart_path: (!managed_by_systemd)
+            .then(|| config_home.join("autostart/mihomo-tray.desktop")),
         executable: env::current_exe()?,
         explicit_config,
         interval: Duration::from_secs(config.poll_interval_secs),
@@ -109,6 +111,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         scope: config.service_scope,
         service_name: config.service_name,
         left_click: config.left_click,
+        show_tray_autostart: !managed_by_systemd,
         snapshot: Default::default(),
         operation_error: None,
     }

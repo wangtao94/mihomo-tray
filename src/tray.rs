@@ -44,6 +44,7 @@ pub struct MihomoTray {
     pub scope: ServiceScope,
     pub service_name: String,
     pub left_click: LeftClick,
+    pub show_tray_autostart: bool,
     pub snapshot: Snapshot,
     pub operation_error: Option<String>,
 }
@@ -188,16 +189,20 @@ impl Tray for MihomoTray {
                 .into(),
             );
         }
+        if self.show_tray_autostart {
+            menu.push(
+                CheckmarkItem {
+                    label: "托盘登录自启".into(),
+                    checked: tray_autostart,
+                    activate: Box::new(move |tray: &mut Self| {
+                        tray.send(Command::SetTrayAutostart(!tray_autostart));
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+            );
+        }
         menu.extend([
-            CheckmarkItem {
-                label: "托盘登录自启".into(),
-                checked: tray_autostart,
-                activate: Box::new(move |tray: &mut Self| {
-                    tray.send(Command::SetTrayAutostart(!tray_autostart));
-                }),
-                ..Default::default()
-            }
-            .into(),
             action_item("↻ 刷新状态", || Command::Refresh),
             MenuItem::Separator,
             action_item("退出", || Command::Quit),
@@ -222,4 +227,36 @@ fn action_item(label: &str, command: fn() -> Command) -> MenuItem<MihomoTray> {
         ..Default::default()
     }
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::*;
+
+    fn has_tray_autostart_item(show_tray_autostart: bool) -> bool {
+        let (sender, _receiver) = mpsc::channel();
+        let tray = MihomoTray {
+            sender,
+            scope: ServiceScope::System,
+            service_name: "mihomo.service".into(),
+            left_click: LeftClick::Dashboard,
+            show_tray_autostart,
+            snapshot: Snapshot::default(),
+            operation_error: None,
+        };
+        tray.menu().into_iter().any(|item| {
+            matches!(
+                item,
+                MenuItem::Checkmark(CheckmarkItem { ref label, .. }) if label == "托盘登录自启"
+            )
+        })
+    }
+
+    #[test]
+    fn hides_tray_autostart_when_managed_externally() {
+        assert!(has_tray_autostart_item(true));
+        assert!(!has_tray_autostart_item(false));
+    }
 }

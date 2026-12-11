@@ -19,7 +19,7 @@ pub struct Worker {
     pub client: Client,
     pub service: Service,
     pub dashboard_url: String,
-    pub autostart_path: PathBuf,
+    pub autostart_path: Option<PathBuf>,
     pub executable: PathBuf,
     pub explicit_config: Option<PathBuf>,
     pub interval: Duration,
@@ -46,13 +46,16 @@ impl Worker {
                     .map(|child| openers.push(child))
                     .map_err(|err| format!("无法打开控制台：{err}")),
                 Command::SetServiceAutostart(enabled) => self.service.set_enabled(enabled),
-                Command::SetTrayAutostart(enabled) => autostart::set(
-                    &self.autostart_path,
-                    enabled,
-                    &self.executable,
-                    self.explicit_config.as_deref(),
-                )
-                .map_err(|err| format!("无法更新托盘登录自启：{err}")),
+                Command::SetTrayAutostart(enabled) => match &self.autostart_path {
+                    Some(path) => autostart::set(
+                        path,
+                        enabled,
+                        &self.executable,
+                        self.explicit_config.as_deref(),
+                    )
+                    .map_err(|err| format!("无法更新托盘登录自启：{err}")),
+                    None => Ok(()),
+                },
                 Command::Refresh => Ok(()),
                 Command::Quit => break,
             };
@@ -102,10 +105,13 @@ impl Worker {
             read_error.get_or_insert(err);
             None
         });
-        let tray_autostart = autostart::enabled(&self.autostart_path).unwrap_or_else(|err| {
-            read_error.get_or_insert_with(|| format!("无法读取托盘登录自启：{err}"));
-            false
-        });
+        let tray_autostart = match &self.autostart_path {
+            Some(path) => autostart::enabled(path).unwrap_or_else(|err| {
+                read_error.get_or_insert_with(|| format!("无法读取托盘登录自启：{err}"));
+                false
+            }),
+            None => false,
+        };
         let api = self
             .read_api(start_retry)
             .map_err(|err| {

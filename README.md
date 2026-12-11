@@ -68,7 +68,7 @@ polkit.addRule(function (action, subject) {
 
 在托盘中勾选“托盘登录自启”，即可在 XDG 自启目录生成 `autostart/mihomo-tray.desktop`。启动命令记录当前可执行文件的绝对路径，并保留显式指定的 `--config`。桌面会话需要支持 XDG Autostart。
 
-也可用 systemd 用户服务托管托盘。保存以下内容到 `~/.config/systemd/user/mihomo-tray.service`。启用该方式时请取消勾选“托盘登录自启”。确认桌面会话会激活 `graphical-session.target`，并启动了支持 SNI 的面板。
+也可用 systemd 用户服务托管托盘。保存以下内容到 `~/.config/systemd/user/mihomo-tray.service`。由 systemd 托管运行（存在 `INVOCATION_ID`）时，托盘会自动隐藏菜单中的“托盘登录自启”项以避免双入口。确认桌面会话会激活 `graphical-session.target`，并启动了支持 SNI 的面板。
 
 ```ini
 [Unit]
