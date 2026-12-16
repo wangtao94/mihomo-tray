@@ -20,6 +20,8 @@ const MODES: [(Mode, &str); 3] = [
 
 pub enum Command {
     SetRunning(bool),
+    RestartService,
+    ReloadConfig,
     SetTun(bool),
     SetMode(Mode),
     OpenDashboard,
@@ -141,8 +143,16 @@ impl Tray for MihomoTray {
                 }
                 .into(),
             );
+            menu.push(action_item("重启服务", || Command::RestartService));
         }
         menu.extend([
+            StandardItem {
+                label: "重载配置".into(),
+                enabled: api_online,
+                activate: Box::new(|tray: &mut Self| tray.send(Command::ReloadConfig)),
+                ..Default::default()
+            }
+            .into(),
             CheckmarkItem {
                 label: "TUN 模式".into(),
                 checked: tun,
@@ -258,5 +268,29 @@ mod tests {
     fn hides_tray_autostart_when_managed_externally() {
         assert!(has_tray_autostart_item(true));
         assert!(!has_tray_autostart_item(false));
+    }
+
+    #[test]
+    fn includes_restart_and_reload_actions() {
+        let (sender, _receiver) = mpsc::channel();
+        let tray = MihomoTray {
+            sender,
+            scope: ServiceScope::System,
+            service_name: "mihomo.service".into(),
+            left_click: LeftClick::Dashboard,
+            show_tray_autostart: false,
+            snapshot: Snapshot::default(),
+            operation_error: None,
+        };
+        let labels: Vec<String> = tray
+            .menu()
+            .into_iter()
+            .filter_map(|item| match item {
+                MenuItem::Standard(StandardItem { label, .. }) => Some(label),
+                _ => None,
+            })
+            .collect();
+        assert!(labels.iter().any(|label| label == "重启服务"));
+        assert!(labels.iter().any(|label| label == "重载配置"));
     }
 }

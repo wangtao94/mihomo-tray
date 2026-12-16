@@ -2,8 +2,8 @@
 
 Mihomo Tray 是 Linux 上的 Mihomo 系统托盘。它通过 StatusNotifierItem 和 DBusMenu 接入支持 SNI 的面板，例如 niri 下的 Waybar。托盘用蓝色、橙色和青绿色分别显示规则、全局和直连模式，右下角的亮绿点表示 TUN 已开启。服务停止或控制器离线时显示灰色图标。
 
-- 在菜单中切换代理模式和 TUN。变更通过 Mihomo REST API 热更新。
-- 启停 systemd 服务，管理服务开机自启和托盘登录自启。
+- 在菜单中切换代理模式、开关 TUN 与热重载配置（通过 Mihomo REST API）。
+- 启停或重启 systemd 服务，管理服务开机自启和托盘登录自启。
 - 从菜单或托盘左键打开控制台。托盘支持手动刷新和定时轮询。
 
 ## 构建与安装
@@ -56,7 +56,7 @@ polkit.addRule(function (action, subject) {
     }
 
     var verb = action.lookup("verb");
-    if (verb === "start" || verb === "stop") {
+    if (verb === "start" || verb === "stop" || verb === "restart") {
         return polkit.Result.YES;
     }
 });

@@ -36,6 +36,10 @@ impl Worker {
                 Command::SetRunning(running) => self.service.set_running(running).map(|()| {
                     start_retry = running;
                 }),
+                Command::RestartService => self.service.restart().map(|()| {
+                    start_retry = true;
+                }),
+                Command::ReloadConfig => self.client.reload().map_err(|err| err.to_string()),
                 Command::SetTun(enabled) => {
                     self.client.set_tun(enabled).map_err(|err| err.to_string())
                 }

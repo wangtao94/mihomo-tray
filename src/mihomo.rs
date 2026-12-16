@@ -116,6 +116,12 @@ impl Client {
         self.patch(json!({ "tun": { "enable": enabled } }))
     }
 
+    pub fn reload(&self) -> Result<(), Error> {
+        let url = format!("{}?force=true", self.url);
+        let request = self.authorize(self.agent.put(&url));
+        check(request.send_json(json!({ "path": "", "payload": "" }))).map(|_| ())
+    }
+
     fn patch(&self, payload: Value) -> Result<(), Error> {
         let request = self.authorize(self.agent.patch(&self.url));
         check(request.send_json(payload)).map(|_| ())
@@ -270,6 +276,19 @@ mod tests {
             assert_authorized(&headers);
             assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), expected);
         }
+    }
+
+    #[test]
+    fn put_reloads_configuration_with_force() {
+        let (result, headers, body) =
+            exchange(Some(("204 No Content", "")), SECRET, Client::reload);
+        result.unwrap();
+        assert_eq!(headers[0], "PUT /configs?force=true HTTP/1.1");
+        assert_authorized(&headers);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap(),
+            json!({ "path": "", "payload": "" })
+        );
     }
 
     #[test]

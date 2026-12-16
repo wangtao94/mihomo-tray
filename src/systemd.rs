@@ -48,6 +48,10 @@ impl Service {
         self.change(if running { "start" } else { "stop" })
     }
 
+    pub fn restart(&self) -> Result<(), String> {
+        self.change("restart")
+    }
+
     pub fn set_enabled(&self, enabled: bool) -> Result<(), String> {
         self.change(if enabled { "enable" } else { "disable" })
     }
