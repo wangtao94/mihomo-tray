@@ -7,6 +7,7 @@ license = "MIT"
 
 [dependencies]
 ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
+percent-encoding = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"

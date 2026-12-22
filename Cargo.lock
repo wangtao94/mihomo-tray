@@ -773,6 +773,7 @@ name = "mihomo-tray"
 version = "0.1.0"
 dependencies = [
  "ksni",
+ "percent-encoding",
  "serde",
  "serde_json",
  "toml",

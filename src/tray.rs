@@ -2,13 +2,13 @@ use std::sync::mpsc::Sender;
 
 use ksni::{
     Icon, ToolTip, Tray,
-    menu::{CheckmarkItem, MenuItem, RadioGroup, RadioItem, StandardItem},
+    menu::{CheckmarkItem, MenuItem, RadioGroup, RadioItem, StandardItem, SubMenu},
 };
 
 use crate::{
     config::LeftClick,
     icon,
-    mihomo::{Mode, State},
+    mihomo::{Mode, Selector, State},
     systemd::ServiceScope,
 };
 
@@ -24,6 +24,7 @@ pub enum Command {
     ReloadConfig,
     SetTun(bool),
     SetMode(Mode),
+    SelectProxy(String, String),
     OpenDashboard,
     SetServiceAutostart(bool),
     SetTrayAutostart(bool),
@@ -35,6 +36,7 @@ pub enum Command {
 pub struct Snapshot {
     pub loaded: bool,
     pub api: Option<State>,
+    pub selectors: Vec<Selector>,
     pub running: Option<bool>,
     pub service_autostart: Option<bool>,
     pub tray_autostart: bool,
@@ -88,9 +90,18 @@ impl Tray for MihomoTray {
     }
 
     fn tool_tip(&self) -> ToolTip {
+        let mut description = self.summary();
+        for group in &self.snapshot.selectors {
+            let node = group.node.as_deref().unwrap_or("未知");
+            description.push_str(&format!(
+                "\n{} → {}",
+                tooltip_text(&group.name),
+                tooltip_text(node)
+            ));
+        }
         ToolTip {
             title: "Mihomo Tray".into(),
-            description: self.summary(),
+            description,
             ..Default::default()
         }
     }
@@ -183,6 +194,13 @@ impl Tray for MihomoTray {
             }
             .into(),
             MenuItem::Separator,
+        ]);
+        if !state.selectors.is_empty() {
+            menu.push(status_item("切换节点".into()));
+            menu.extend(state.selectors.iter().map(selector_menu));
+            menu.push(MenuItem::Separator);
+        }
+        menu.extend([
             action_item("↗ 打开控制台", || Command::OpenDashboard),
             MenuItem::Separator,
         ]);
@@ -219,6 +237,41 @@ impl Tray for MihomoTray {
         ]);
         menu
     }
+}
+
+fn tooltip_text(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn selector_menu(group: &Selector) -> MenuItem<MihomoTray> {
+    let name = group.name.clone();
+    let choices = group.choices.clone();
+    let radio = RadioGroup {
+        selected: choices
+            .iter()
+            .position(|c| c == &group.selected)
+            .unwrap_or(choices.len()),
+        options: choices
+            .iter()
+            .map(|choice| RadioItem {
+                label: choice.replace('_', "__"),
+                ..Default::default()
+            })
+            .collect(),
+        select: Box::new(move |tray: &mut MihomoTray, index| {
+            if let Some(choice) = choices.get(index) {
+                tray.send(Command::SelectProxy(name.clone(), choice.clone()));
+            }
+        }),
+    };
+    SubMenu {
+        label: format!("{} → {}", group.name, group.selected).replace('_', "__"),
+        submenu: vec![radio.into()],
+        ..Default::default()
+    }
+    .into()
 }
 
 fn status_item(label: String) -> MenuItem<MihomoTray> {
@@ -268,6 +321,56 @@ mod tests {
     fn hides_tray_autostart_when_managed_externally() {
         assert!(has_tray_autostart_item(true));
         assert!(!has_tray_autostart_item(false));
+    }
+
+    #[test]
+    fn menu_selects_original_names_and_tooltip_shows_resolved_node() {
+        let (sender, receiver) = mpsc::channel();
+        let mut tray = MihomoTray {
+            sender,
+            scope: ServiceScope::None,
+            service_name: String::new(),
+            left_click: LeftClick::Dashboard,
+            show_tray_autostart: false,
+            snapshot: Snapshot {
+                loaded: true,
+                api: Some(State {
+                    mode: Mode::Rule,
+                    tun: Default::default(),
+                }),
+                selectors: vec![Selector {
+                    name: "A_B".into(),
+                    selected: "auto".into(),
+                    choices: vec!["HK_1".into(), "auto".into()],
+                    node: Some("JP<&>".into()),
+                }],
+                ..Default::default()
+            },
+            operation_error: None,
+        };
+        assert!(
+            tray.tool_tip()
+                .description
+                .contains("A_B → JP&lt;&amp;&gt;")
+        );
+        let group = tray
+            .menu()
+            .into_iter()
+            .find_map(|item| match item {
+                MenuItem::SubMenu(group) => Some(group),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(group.label, "A__B → auto");
+        let MenuItem::RadioGroup(radio) = &group.submenu[0] else {
+            panic!()
+        };
+        assert_eq!(radio.selected, 1);
+        assert_eq!(radio.options[0].label, "HK__1");
+        (radio.select)(&mut tray, 0);
+        assert!(
+            matches!(receiver.try_recv(), Ok(Command::SelectProxy(g,n)) if g == "A_B" && n == "HK_1")
+        );
     }
 
     #[test]

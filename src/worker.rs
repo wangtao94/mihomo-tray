@@ -44,6 +44,10 @@ impl Worker {
                     self.client.set_tun(enabled).map_err(|err| err.to_string())
                 }
                 Command::SetMode(mode) => self.client.set_mode(mode).map_err(|err| err.to_string()),
+                Command::SelectProxy(ref group, ref name) => self
+                    .client
+                    .select_proxy(group, name)
+                    .map_err(|err| err.to_string()),
                 Command::OpenDashboard => Process::new("xdg-open")
                     .arg(&self.dashboard_url)
                     .spawn()
@@ -123,11 +127,20 @@ impl Worker {
             })
             .ok();
 
+        let selectors = match api {
+            Some(state) => self.client.selectors(state.mode).unwrap_or_else(|err| {
+                read_error.get_or_insert_with(|| format!("读取策略组失败：{err}"));
+                Vec::new()
+            }),
+            None => Vec::new(),
+        };
+
         handle
             .update(move |tray| {
                 tray.snapshot = Snapshot {
                     loaded: true,
                     api,
+                    selectors,
                     running,
                     service_autostart,
                     tray_autostart,

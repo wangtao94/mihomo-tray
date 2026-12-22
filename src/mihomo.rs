@@ -1,5 +1,10 @@
-use std::{fmt, time::Duration};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fmt,
+    time::Duration,
+};
 
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use ureq::{Agent, RequestBuilder, http::Response};
@@ -49,6 +54,70 @@ pub struct Tun {
     pub enable: bool,
 }
 
+#[derive(Deserialize)]
+struct Proxies {
+    proxies: BTreeMap<String, Proxy>,
+}
+
+#[derive(Deserialize)]
+struct Proxy {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    hidden: bool,
+    #[serde(default)]
+    now: String,
+    #[serde(default)]
+    all: Vec<String>,
+}
+
+pub struct Selector {
+    pub name: String,
+    pub choices: Vec<String>,
+    pub selected: String,
+    pub node: Option<String>,
+}
+
+impl Proxies {
+    fn resolve<'a>(&'a self, mut name: &'a str) -> Option<String> {
+        let mut visited = HashSet::new();
+        while let Some(proxy) = self.proxies.get(name) {
+            if proxy.all.is_empty() {
+                break;
+            }
+            if !visited.insert(name) {
+                return None;
+            }
+            name = &proxy.now;
+        }
+        // Provider nodes may only appear in the group's choice list.
+        (!name.is_empty()).then(|| name.to_owned())
+    }
+
+    fn selectors(&self, mode: Mode) -> Vec<Selector> {
+        self.proxies
+            .iter()
+            .filter(|(name, proxy)| {
+                proxy.kind == "Selector"
+                    && !proxy.hidden
+                    && !proxy.all.is_empty()
+                    && !matches!(name.as_str(), "" | "." | "..")
+                    && match mode {
+                        Mode::Rule => *name != "GLOBAL",
+                        Mode::Global => *name == "GLOBAL",
+                        Mode::Direct => false,
+                    }
+            })
+            .map(|(name, proxy)| Selector {
+                name: name.clone(),
+                choices: proxy.all.clone(),
+                selected: proxy.now.clone(),
+                node: self.resolve(&proxy.now),
+            })
+            .collect()
+    }
+}
+
 #[derive(Debug)]
 pub enum Error {
     Request(ureq::Error),
@@ -63,7 +132,7 @@ impl fmt::Display for Error {
             Self::Request(err) => write!(f, "控制器请求失败：{err}"),
             Self::Unauthorized => f.write_str("控制器鉴权失败 (401)，请检查密钥"),
             Self::Status(code) => write!(f, "控制器返回 HTTP {code}"),
-            Self::Response(err) => write!(f, "控制器配置响应无效：{err}"),
+            Self::Response(err) => write!(f, "控制器响应无效：{err}"),
         }
     }
 }
@@ -79,7 +148,7 @@ impl std::error::Error for Error {
 
 pub struct Client {
     agent: Agent,
-    url: String,
+    controller: String,
     authorization: Option<String>,
 }
 
@@ -95,17 +164,43 @@ impl Client {
         );
         Self {
             agent,
-            url: format!("{controller}/configs"),
+            controller: controller.to_owned(),
             authorization: (!secret.is_empty()).then(|| format!("Bearer {secret}")),
         }
     }
 
     pub fn get(&self) -> Result<State, Error> {
-        let request = self.authorize(self.agent.get(&self.url));
+        let request = self.authorize(self.agent.get(format!("{}/configs", self.controller)));
         check(request.call())?
             .body_mut()
             .read_json()
             .map_err(Error::Response)
+    }
+
+    pub fn selectors(&self, mode: Mode) -> Result<Vec<Selector>, Error> {
+        if mode == Mode::Direct {
+            return Ok(Vec::new());
+        }
+        let request = self.authorize(self.agent.get(format!("{}/proxies", self.controller)));
+        let proxies: Proxies = check(request.call())?
+            .body_mut()
+            .read_json()
+            .map_err(Error::Response)?;
+        Ok(proxies.selectors(mode))
+    }
+
+    pub fn select_proxy(&self, group: &str, name: &str) -> Result<(), Error> {
+        const SEGMENT: &percent_encoding::AsciiSet = &NON_ALPHANUMERIC
+            .remove(b'-')
+            .remove(b'_')
+            .remove(b'.')
+            .remove(b'~');
+        let segment = utf8_percent_encode(group, SEGMENT);
+        let request = self.authorize(
+            self.agent
+                .put(format!("{}/proxies/{segment}", self.controller)),
+        );
+        check(request.send_json(json!({ "name": name }))).map(|_| ())
     }
 
     pub fn set_mode(&self, mode: Mode) -> Result<(), Error> {
@@ -117,13 +212,13 @@ impl Client {
     }
 
     pub fn reload(&self) -> Result<(), Error> {
-        let url = format!("{}?force=true", self.url);
+        let url = format!("{}/configs?force=true", self.controller);
         let request = self.authorize(self.agent.put(&url));
         check(request.send_json(json!({ "path": "", "payload": "" }))).map(|_| ())
     }
 
     fn patch(&self, payload: Value) -> Result<(), Error> {
-        let request = self.authorize(self.agent.patch(&self.url));
+        let request = self.authorize(self.agent.patch(format!("{}/configs", self.controller)));
         check(request.send_json(payload)).map(|_| ())
     }
 
@@ -254,6 +349,54 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn selectors_follow_nested_groups_and_handle_cycles() {
+        let body = r#"{"proxies":{
+            "GLOBAL":{"type":"Selector","now":"A","all":["A"]},
+            "A":{"type":"Selector","now":"auto","all":["auto","DIRECT"]},
+            "auto":{"type":"URLTest","now":"HK","all":["HK","JP"]},
+            "private":{"type":"Selector","hidden":true,"all":["HK"]},
+            "loop":{"type":"Selector","now":"loop","all":["loop"]},
+            "DIRECT":{"type":"Direct"}
+        }}"#;
+        let (result, headers, _) =
+            exchange(Some(("200 OK", body)), SECRET, |c| c.selectors(Mode::Rule));
+        assert_eq!(headers[0], "GET /proxies HTTP/1.1");
+        assert_authorized(&headers);
+        let groups = result.unwrap();
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].selected, "auto");
+        assert_eq!(groups[0].node.as_deref(), Some("HK"));
+        assert!(groups[1].node.is_none());
+        let proxies: Proxies = serde_json::from_str(body).unwrap();
+        assert!(proxies.selectors(Mode::Direct).is_empty());
+        let global = proxies.selectors(Mode::Global);
+        assert_eq!(global.len(), 1);
+        assert_eq!(global[0].name, "GLOBAL");
+        assert_eq!(global[0].node.as_deref(), Some("HK"));
+    }
+
+    #[test]
+    fn selection_encodes_one_path_segment_and_preserves_node_names() {
+        let (result, headers, body) = exchange(Some(("204 No Content", "")), SECRET, |c| {
+            c.select_proxy("组 A/B?#%", "香港_1 \"A\"")
+        });
+        result.unwrap();
+        assert_eq!(
+            headers[0],
+            "PUT /proxies/%E7%BB%84%20A%2FB%3F%23%25 HTTP/1.1"
+        );
+        assert_authorized(&headers);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap(),
+            json!({"name":"香港_1 \"A\""})
+        );
+        let (result, _, _) = exchange(Some(("400 Bad Request", "")), SECRET, |c| {
+            c.select_proxy("A", "gone")
+        });
+        assert!(matches!(result, Err(Error::Status(400))));
     }
 
     #[test]
